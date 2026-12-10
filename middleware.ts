@@ -1,7 +1,69 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyToken } from "@/lib/jwt";
 
-export function middleware(req: NextRequest) {
+interface EdgeTokenPayload {
+  id?: string;
+  email?: string;
+  role?: string;
+  exp?: number;
+}
+
+function base64UrlToUint8Array(base64Url: string): Uint8Array {
+  const base64 = base64Url.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = base64.length % 4 === 0 ? "" : "=".repeat(4 - (base64.length % 4));
+  const binary = atob(base64 + pad);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function verifyJwtEdge(token: string, secret: string): Promise<EdgeTokenPayload> {
+  const parts = token.split(".");
+  if (parts.length !== 3) {
+    throw new Error("Invalid JWT format");
+  }
+
+  const [headerB64, payloadB64, signatureB64] = parts;
+  const headerJson = new TextDecoder().decode(base64UrlToUint8Array(headerB64));
+  const header = JSON.parse(headerJson) as { alg?: string };
+  if (header.alg !== "HS256") {
+    throw new Error("Unsupported JWT algorithm");
+  }
+
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["verify"]
+  );
+
+  const signatureBytes = base64UrlToUint8Array(signatureB64);
+  const signingInput = encoder.encode(`${headerB64}.${payloadB64}`);
+  const isValid = await crypto.subtle.verify(
+    "HMAC",
+    key,
+    signatureBytes.buffer as ArrayBuffer,
+    signingInput
+  );
+
+  if (!isValid) {
+    throw new Error("Invalid JWT signature");
+  }
+
+  const payloadJson = new TextDecoder().decode(base64UrlToUint8Array(payloadB64));
+  const payload = JSON.parse(payloadJson) as EdgeTokenPayload;
+
+  if (typeof payload.exp === "number" && Date.now() >= payload.exp * 1000) {
+    throw new Error("Token expired");
+  }
+
+  return payload;
+}
+
+export async function middleware(req: NextRequest) {
   const token = req.cookies.get("token")?.value;
 
   if (!token) {
@@ -14,8 +76,19 @@ export function middleware(req: NextRequest) {
     );
   }
 
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    return NextResponse.json(
+      {
+        success: false,
+        message: "Authentication secret not configured",
+      },
+      { status: 500 }
+    );
+  }
+
   try {
-    const decoded = verifyToken(token);
+    const decoded = await verifyJwtEdge(token, secret);
 
     if (!decoded?.id) {
       return NextResponse.json(

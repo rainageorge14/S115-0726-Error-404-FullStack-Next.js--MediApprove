@@ -1,0 +1,2312 @@
+openapi: 3.1.0
+info:
+  title: MediApprove API
+  version: 1.0.0
+  description: |
+    ### Overview
+    **MediApprove** is an administrative approval and regulatory compliance verification platform for medicine listings.
+    Online pharmaceutical portals require stringent verification workflows to prevent illicit, counterfeit, expired, or improperly documented medicine listings from entering distribution channels.
+
+    The MediApprove backend API provides:
+    - **Authentication & Session Management:** Secure signup, credential-based login, password recovery via cryptographic email tokens, and session revocation (single-device and global across all devices).
+    - **Medicine Listing Workflows:** Endpoints for querying review queues, detailed inspection, focused single-listing review, transaction-safe approval, and rejection with reason tracking.
+    - **Regulatory Audit Logging:** Immutable audit logs capturing every approval and rejection decision, referencing the acting administrator and the targeted listing.
+    - **Dashboard Analytics:** Aggregated metrics for total, pending, approved, and rejected medicine listings alongside recent administrative activity.
+    - **User Profile Management:** Preference toggling (12-hour vs 24-hour time format), contact updates, and account self-deletion with password confirmation.
+    - **Notifications:** User-directed alert feeds notifying administrators of approval decisions, rejections, and security actions.
+    - **AI Compliance Auditing:** Automated analysis of listings against pharmaceutical safety criteria, active compound extraction, dosage compliance, and price validation using Google Gemini 2.5 Flash with fallback to a deterministic local validator.
+    - **Developer Utilities:** Diagnostic endpoint executing read-only SQL relational JOIN queries on PostgreSQL database tables.
+
+    ### Authentication Architecture
+    Authentication is stateless and cookie-based. Successful authentication via `POST /api/auth/login` sets an `HttpOnly`, `SameSite=Lax` cookie named `token` containing a signed JSON Web Token (JWT).
+    Protected endpoints require this cookie. Role-Based Access Control (RBAC) enforces privileges for two roles:
+    - **`ADMIN`:** Full administrative privileges, including medicine approval/rejection, audit log browsing, system-wide medicine review listing, AI auditing, and SQL diagnostic tools. Accounts registered with email addresses ending in `@mediapprove.com` automatically receive this role.
+    - **`USER`:** Compliance officer and staff role with read access to pending medicine queues, personal profile settings, notifications, and dashboard statistics.
+servers:
+  - url: http://localhost:3000
+    description: Local development server
+tags:
+  - name: Authentication & Session
+    description: Endpoints for user signup, credential login, password reset workflows, and session revocation.
+  - name: Medicine Listings
+    description: Operations for reviewing, retrieving, approving, and rejecting pharmaceutical listings.
+  - name: Audit Logs
+    description: Regulatory compliance audit trail capturing administrative approval and rejection actions.
+  - name: Dashboard
+    description: High-level metric aggregation and recent activity summaries for compliance monitoring.
+  - name: User Profile
+    description: Authenticated user profile retrieval, preference configuration, and account deletion.
+  - name: Notifications
+    description: Notification alerts and history for compliance officers and administrators.
+  - name: AI & Auditing Tools
+    description: Automated pharmaceutical compliance verification powered by Google Gemini API or local fallback.
+  - name: Developer Utilities
+    description: Read-only database diagnostic tools for relational SQL JOIN queries (Admin only).
+
+paths:
+  /api/auth/signup:
+    post:
+      tags:
+        - Authentication & Session
+      summary: Register a new account
+      description: |
+        Registers a new user or administrator account. If the supplied email address ends with `@mediapprove.com`, the user is automatically granted the `ADMIN` role; otherwise, the user receives the `USER` role.
+        The password is encrypted using bcrypt (10 salt rounds) prior to database insertion.
+      operationId: signupUser
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignupRequest'
+            example:
+              fullName: "Jane Doe"
+              email: "jane.doe@example.com"
+              phone: "+1-555-0199"
+              password: "SecurePassword123!"
+      responses:
+        '200':
+          description: Account created successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignupResponse'
+              example:
+                success: true
+                message: "Account created successfully."
+                admin:
+                  id: "cm01ab2c30000xyz987654321"
+                  name: "Jane Doe"
+                  email: "jane.doe@example.com"
+                  role: "USER"
+        '400':
+          $ref: '#/components/responses/BadRequestError'
+        '409':
+          description: Conflict – An account with the specified email address already exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "An administrator with this email address already exists."
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/auth/login:
+    post:
+      tags:
+        - Authentication & Session
+      summary: Authenticate user credentials
+      description: |
+        Authenticates a user using their email and password. Upon successful verification, generates a signed JWT session token (valid for 1 day) and sets it in an `HttpOnly`, `SameSite=Lax` cookie named `token`.
+      operationId: loginUser
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: "admin@mediapprove.com"
+              password: "SecurePassword123!"
+      responses:
+        '200':
+          description: Login successful. Sets the `token` HTTP-only session cookie.
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+                example: "token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"
+              description: HttpOnly authentication cookie containing the signed JWT session token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+              example:
+                success: true
+                message: "Login successful"
+                admin:
+                  id: "cm01ab2c30000xyz987654321"
+                  name: "Admin User"
+                  email: "admin@mediapprove.com"
+                  phone: "+1-555-0100"
+                  role: "ADMIN"
+        '400':
+          description: Bad Request – Invalid input payload.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Invalid input"
+        '401':
+          description: Unauthorized – Invalid email or password credentials.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Invalid credentials"
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/auth/logout:
+    post:
+      tags:
+        - Authentication & Session
+      summary: Log out current session
+      description: |
+        Terminates the current session by expiring and clearing the `token` HTTP-only cookie.
+      operationId: logoutUser
+      security: []
+      responses:
+        '200':
+          description: Logged out successfully. Clears the `token` cookie.
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+                example: "token=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly"
+              description: Expired cookie header clearing the session token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardSuccessResponse'
+              example:
+                success: true
+                message: "Logged out successfully"
+
+  /api/auth/logout-all:
+    post:
+      tags:
+        - Authentication & Session
+      summary: Log out from all devices
+      description: |
+        Revokes all active sessions for the currently authenticated user by incrementing their database `tokenVersion`. Any existing JWTs with an outdated `tokenVersion` will be rejected by `getAuthUser`.
+        Also clears the `token` cookie in the caller's browser.
+      operationId: logoutAllDevices
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Logged out from all devices successfully.
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+                example: "token=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax"
+              description: Expired cookie header clearing the local session token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardSuccessResponse'
+              example:
+                success: true
+                message: "Logged out from all devices successfully"
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/auth/forgot-password:
+    post:
+      tags:
+        - Authentication & Session
+      summary: Request password reset email
+      description: |
+        Initiates a password reset workflow. Looks up the user by email, generates a cryptographically secure random token, stores its SHA-256 hash in the database with a 15-minute expiration time, and sends a password recovery email containing the raw token.
+        Always returns a generic confirmation message to prevent user enumeration attacks.
+      operationId: forgotPassword
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgotPasswordRequest'
+            example:
+              email: "user@example.com"
+      responses:
+        '200':
+          description: Generic confirmation message indicating that a reset link has been dispatched if the account exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardSuccessResponse'
+              example:
+                success: true
+                message: "If an account with this email exists, a password reset link has been sent."
+        '400':
+          description: Bad Request – Invalid email format.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Invalid email address"
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/auth/reset-password:
+    post:
+      tags:
+        - Authentication & Session
+      summary: Reset account password
+      description: |
+        Resets the user's password using the raw token received via email. Hashes the token with SHA-256 to locate the user record, verifies expiration, validates password complexity requirements (at least 8 characters, one uppercase, one lowercase, one number, and one special character), checks password confirmation, hashes the new password with bcrypt, and clears the reset token fields.
+      operationId: resetPassword
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordRequest'
+            example:
+              token: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+              password: "NewStrongPassword123!"
+              confirmPassword: "NewStrongPassword123!"
+      responses:
+        '200':
+          description: Password reset completed successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardSuccessResponse'
+              example:
+                success: true
+                message: "Password changed successfully."
+        '400':
+          description: Bad Request – Token missing, expired, invalid, or password validation failure.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                tokenExpired:
+                  summary: Reset link expired
+                  value:
+                    success: false
+                    message: "Reset link has expired."
+                invalidLink:
+                  summary: Invalid reset link
+                  value:
+                    success: false
+                    message: "Invalid reset link."
+                passwordMismatch:
+                  summary: Passwords do not match
+                  value:
+                    success: false
+                    message: "Passwords do not match."
+                complexityFailure:
+                  summary: Password complexity unmet
+                  value:
+                    success: false
+                    message: "Password must contain at least one special character."
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/dashboard:
+    get:
+      tags:
+        - Dashboard
+      summary: Retrieve dashboard statistics
+      description: |
+        Aggregates system-wide medicine metrics: total listings, pending review count, approved count, and rejected count. Also returns the 5 most recent audit activities with related admin and medicine details.
+        Accessible to all authenticated users (`USER` and `ADMIN`).
+      operationId: getDashboardStats
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Aggregated dashboard counts and recent activity log entries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardResponse'
+              example:
+                success: true
+                data:
+                  totalMedicines: 48
+                  pendingMedicines: 12
+                  approvedMedicines: 28
+                  rejectedMedicines: 8
+                  recentActivity:
+                    - id: "cm01ab2c30000xyz987654301"
+                      adminId: "cm01ab2c30000xyz987654321"
+                      listingId: "cm01ab2c30000xyz987654310"
+                      action: "APPROVED"
+                      createdAt: "2026-08-11T14:32:00.000Z"
+                      admin:
+                        id: "cm01ab2c30000xyz987654321"
+                        name: "Admin User"
+                        email: "admin@mediapprove.com"
+                      listing:
+                        id: "cm01ab2c30000xyz987654310"
+                        medicineName: "Amoxicillin Trihydrate"
+                        status: "APPROVED"
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/medicines:
+    get:
+      tags:
+        - Medicine Listings
+      summary: Query medicine listings (Admin review list)
+      description: |
+        Retrieves a paginated list of medicine listings ordered chronologically by creation date. Supports filtering by listing status (`PENDING`, `APPROVED`, or `REJECTED`).
+        Enforced by Next.js middleware and route handler: **Requires `ADMIN` role.**
+      operationId: listMedicines
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PageQuery'
+        - $ref: '#/components/parameters/LimitQuery'
+        - $ref: '#/components/parameters/StatusQuery'
+      responses:
+        '200':
+          description: Paginated medicine listings matching criteria.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedMedicineListingsResponse'
+              example:
+                success: true
+                page: 1
+                total: 24
+                totalPages: 1
+                data:
+                  - id: "cm01ab2c30000xyz987654310"
+                    medicineName: "Amoxicillin Trihydrate"
+                    sku: "MED-AMOX-500"
+                    formulation: "500mg Capsule"
+                    price: 18.50
+                    expiryDate: "2027-12-31T00:00:00.000Z"
+                    vendor: "PharmaCorp Global"
+                    status: "PENDING"
+                    approvedBy: null
+                    approvedAt: null
+                    rejectedBy: null
+                    rejectedAt: null
+                    rejectionReason: null
+                    adminNotes: null
+                    createdAt: "2026-08-01T10:00:00.000Z"
+                    updatedAt: "2026-08-01T10:00:00.000Z"
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenAdminError'
+        '500':
+          description: Internal Server Error – Failed to fetch medicines.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Failed to fetch medicines"
+
+  /api/medicines/pending:
+    get:
+      tags:
+        - Medicine Listings
+      summary: Retrieve pending medicine queue (Single-item review)
+      description: |
+        Fetches pending medicine listings one at a time (`limit = 1`) to enable focused, cognitive fatigue-free administrative review as specified in the PRD.
+        Accessible to all authenticated users (`USER` and `ADMIN`).
+      operationId: getPendingMedicineQueue
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PageQuery'
+      responses:
+        '200':
+          description: Single pending medicine item for review with pagination context.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedMedicineListingsResponse'
+              example:
+                success: true
+                page: 1
+                total: 10
+                totalPages: 10
+                data:
+                  - id: "cm01ab2c30000xyz987654310"
+                    medicineName: "Metformin Hydrochloride"
+                    sku: "MED-METF-850"
+                    formulation: "850mg Film-Coated Tablet"
+                    price: 12.00
+                    expiryDate: "2028-06-30T00:00:00.000Z"
+                    vendor: "BioHealth Labs"
+                    status: "PENDING"
+                    approvedBy: null
+                    approvedAt: null
+                    rejectedBy: null
+                    rejectedAt: null
+                    rejectionReason: null
+                    adminNotes: null
+                    createdAt: "2026-08-05T09:15:00.000Z"
+                    updatedAt: "2026-08-05T09:15:00.000Z"
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '500':
+          description: Internal Server Error – Failed to fetch pending medicines.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Failed to fetch medicines"
+
+  /api/medicines/{id}:
+    get:
+      tags:
+        - Medicine Listings
+      summary: Retrieve single medicine listing by ID
+      description: |
+        Retrieves complete details for a specific medicine listing by its unique identifier.
+        Accessible to all authenticated users (`USER` and `ADMIN`).
+      operationId: getMedicineById
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MedicineIdParam'
+      responses:
+        '200':
+          description: Detailed medicine listing retrieved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MedicineDetailResponse'
+              example:
+                success: true
+                data:
+                  id: "cm01ab2c30000xyz987654310"
+                  medicineName: "Amoxicillin Trihydrate"
+                  sku: "MED-AMOX-500"
+                  formulation: "500mg Capsule"
+                  price: 18.50
+                  expiryDate: "2027-12-31T00:00:00.000Z"
+                  vendor: "PharmaCorp Global"
+                  status: "PENDING"
+                  approvedBy: null
+                  approvedAt: null
+                  rejectedBy: null
+                  rejectedAt: null
+                  rejectionReason: null
+                  adminNotes: null
+                  createdAt: "2026-08-01T10:00:00.000Z"
+                  updatedAt: "2026-08-01T10:00:00.000Z"
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/MedicineNotFoundError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/medicines/{id}/approve:
+    patch:
+      tags:
+        - Medicine Listings
+      summary: Approve a pending medicine listing
+      description: |
+        Approves a medicine listing in a database transaction:
+        1. Verifies that the listing exists and has status `PENDING`.
+        2. Updates listing status to `APPROVED`, setting `approvedBy` to the acting administrator's name and `approvedAt` to the current timestamp.
+        3. Creates an immutable `AuditLog` entry recording the approval action.
+        4. Generates an in-app `Notification` alert for the approval event.
+
+        Enforced by Next.js middleware and route handler: **Requires `ADMIN` role.**
+      operationId: approveMedicine
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MedicineIdParam'
+      responses:
+        '200':
+          description: Medicine listing approved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApproveMedicineResponse'
+              example:
+                success: true
+                message: "Medicine approved successfully"
+                data:
+                  id: "cm01ab2c30000xyz987654310"
+                  medicineName: "Amoxicillin Trihydrate"
+                  sku: "MED-AMOX-500"
+                  formulation: "500mg Capsule"
+                  price: 18.50
+                  expiryDate: "2027-12-31T00:00:00.000Z"
+                  vendor: "PharmaCorp Global"
+                  status: "APPROVED"
+                  approvedBy: "Admin User"
+                  approvedAt: "2026-08-11T15:00:00.000Z"
+                  rejectedBy: null
+                  rejectedAt: null
+                  rejectionReason: null
+                  adminNotes: null
+                  createdAt: "2026-08-01T10:00:00.000Z"
+                  updatedAt: "2026-08-11T15:00:00.000Z"
+                auditLog:
+                  id: "cm01ab2c30000xyz987654399"
+                  adminId: "cm01ab2c30000xyz987654321"
+                  listingId: "cm01ab2c30000xyz987654310"
+                  action: "APPROVED"
+                  createdAt: "2026-08-11T15:00:00.000Z"
+                admin:
+                  id: "cm01ab2c30000xyz987654321"
+                  name: "Admin User"
+                  email: "admin@mediapprove.com"
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenAdminError'
+        '404':
+          $ref: '#/components/responses/MedicineNotFoundError'
+        '409':
+          description: Conflict – Medicine listing is not in PENDING status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Only pending medicines can be approved"
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/medicines/{id}/reject:
+    patch:
+      tags:
+        - Medicine Listings
+      summary: Reject a pending medicine listing
+      description: |
+        Rejects a medicine listing in a database transaction:
+        1. Verifies that the listing exists and has status `PENDING`.
+        2. Updates listing status to `REJECTED`, storing `rejectedBy`, `rejectedAt`, `rejectionReason`, and `adminNotes`.
+        3. Creates an immutable `AuditLog` entry recording the rejection action.
+        4. Generates an in-app `Notification` alert for the rejection event.
+
+        Enforced by Next.js middleware and route handler: **Requires `ADMIN` role.**
+      operationId: rejectMedicine
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MedicineIdParam'
+      requestBody:
+        description: Rejection justification details.
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RejectMedicineRequest'
+            example:
+              reason: "Invalid packaging and missing GMP certification."
+              notes: "Notify vendor to supply updated laboratory test certificate."
+      responses:
+        '200':
+          description: Medicine listing rejected successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RejectMedicineResponse'
+              example:
+                success: true
+                message: "Medicine rejected successfully"
+                data:
+                  id: "cm01ab2c30000xyz987654310"
+                  medicineName: "Amoxicillin Trihydrate"
+                  sku: "MED-AMOX-500"
+                  formulation: "500mg Capsule"
+                  price: 18.50
+                  expiryDate: "2027-12-31T00:00:00.000Z"
+                  vendor: "PharmaCorp Global"
+                  status: "REJECTED"
+                  approvedBy: null
+                  approvedAt: null
+                  rejectedBy: "Admin User"
+                  rejectedAt: "2026-08-11T15:05:00.000Z"
+                  rejectionReason: "Invalid packaging and missing GMP certification."
+                  adminNotes: "Notify vendor to supply updated laboratory test certificate."
+                  createdAt: "2026-08-01T10:00:00.000Z"
+                  updatedAt: "2026-08-11T15:05:00.000Z"
+                auditLog:
+                  id: "cm01ab2c30000xyz987654398"
+                  adminId: "cm01ab2c30000xyz987654321"
+                  listingId: "cm01ab2c30000xyz987654310"
+                  action: "REJECTED"
+                  createdAt: "2026-08-11T15:05:00.000Z"
+                rejection:
+                  reason: "Invalid packaging and missing GMP certification."
+                  notes: "Notify vendor to supply updated laboratory test certificate."
+                admin:
+                  id: "cm01ab2c30000xyz987654321"
+                  name: "Admin User"
+                  email: "admin@mediapprove.com"
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenAdminError'
+        '404':
+          $ref: '#/components/responses/MedicineNotFoundError'
+        '409':
+          description: Conflict – Medicine listing is not in PENDING status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Only pending medicines can be rejected"
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/audit-logs:
+    get:
+      tags:
+        - Audit Logs
+      summary: Retrieve complete audit log history
+      description: |
+        Retrieves all regulatory audit log entries in descending chronological order. Each entry includes the acting administrator's identification details and the targeted medicine listing snapshot.
+        **Requires `ADMIN` role.**
+      operationId: getAuditLogs
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Complete chronological audit logs retrieved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditLogsResponse'
+              example:
+                success: true
+                data:
+                  - id: "cm01ab2c30000xyz987654399"
+                    adminId: "cm01ab2c30000xyz987654321"
+                    listingId: "cm01ab2c30000xyz987654310"
+                    action: "APPROVED"
+                    createdAt: "2026-08-11T15:00:00.000Z"
+                    admin:
+                      id: "cm01ab2c30000xyz987654321"
+                      name: "Admin User"
+                      email: "admin@mediapprove.com"
+                      role: "ADMIN"
+                    listing:
+                      id: "cm01ab2c30000xyz987654310"
+                      medicineName: "Amoxicillin Trihydrate"
+                      sku: "MED-AMOX-500"
+                      status: "APPROVED"
+        '403':
+          $ref: '#/components/responses/ForbiddenAdminError'
+        '500':
+          description: Internal Server Error – Failed to fetch audit logs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Failed to fetch audit logs"
+
+  /api/notifications:
+    get:
+      tags:
+        - Notifications
+      summary: Retrieve user notifications
+      description: |
+        Retrieves all notifications assigned to the currently authenticated user/admin, ordered by creation date descending.
+        Accessible to all authenticated users (`USER` and `ADMIN`).
+      operationId: getNotifications
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: List of notifications for the authenticated user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationsResponse'
+              example:
+                success: true
+                total: 2
+                data:
+                  - id: "cm01ab2c30000xyz987654350"
+                    title: "Medicine Approved"
+                    message: "Medicine listing Amoxicillin Trihydrate has been approved by Admin User."
+                    isRead: false
+                    adminId: "cm01ab2c30000xyz987654321"
+                    createdAt: "2026-08-11T15:00:00.000Z"
+                    admin:
+                      id: "cm01ab2c30000xyz987654321"
+                      name: "Admin User"
+                      email: "admin@mediapprove.com"
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/profile:
+    get:
+      tags:
+        - User Profile
+      summary: Retrieve authenticated user profile
+      description: |
+        Retrieves profile details and settings for the authenticated user, including name, email, phone (or `"Not Added"` if unset), role, and time format preference.
+      operationId: getProfile
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Profile settings retrieved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfileResponse'
+              example:
+                success: true
+                user:
+                  name: "Admin User"
+                  email: "admin@mediapprove.com"
+                  phone: "+1-555-0100"
+                  role: "ADMIN"
+                  timeFormat: "12h"
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/UserNotFoundError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+    put:
+      tags:
+        - User Profile
+      summary: Update user profile settings
+      description: |
+        Updates the authenticated user's contact information (name, phone) and display preferences (timeFormat). If the email is being changed, ensures that the new email address is not already claimed by another user account.
+      operationId: updateProfile
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+            example:
+              name: "Admin User Senior"
+              phone: "+1-555-0188"
+              timeFormat: "24h"
+      responses:
+        '200':
+          description: Profile updated successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateProfileResponse'
+              example:
+                success: true
+                message: "Profile updated successfully."
+                user:
+                  name: "Admin User Senior"
+                  email: "admin@mediapprove.com"
+                  phone: "+1-555-0188"
+                  role: "ADMIN"
+                  timeFormat: "24h"
+        '400':
+          $ref: '#/components/responses/BadRequestError'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '409':
+          description: Conflict – Email address is already registered by another account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Email address is already in use by another account."
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+    delete:
+      tags:
+        - User Profile
+      summary: Permanently delete account
+      description: |
+        Permanently deletes the authenticated user's account and executes a cascading deletion of related notifications and audit logs within a transaction.
+        Requires password confirmation. Clears the `token` session cookie upon completion.
+      operationId: deleteAccount
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteAccountRequest'
+            example:
+              password: "SecurePassword123!"
+      responses:
+        '200':
+          description: Account permanently deleted. Clears session cookie.
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+                example: "token=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly"
+              description: Expired cookie header clearing the session token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StandardSuccessResponse'
+              example:
+                success: true
+                message: "Account permanently deleted successfully."
+        '400':
+          description: Bad Request – Password was omitted from request body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Current password is required."
+        '401':
+          description: Unauthorized – Current password was incorrect or user unauthenticated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Incorrect password."
+        '404':
+          $ref: '#/components/responses/UserNotFoundError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/ai/audit:
+    post:
+      tags:
+        - AI & Auditing Tools
+      summary: Perform AI pharmaceutical compliance audit
+      description: |
+        Evaluates a medicine listing against clinical standards, regulatory constraints, dosage formulation, and pricing boundaries.
+        - If a Gemini API key is available (via `x-gemini-key` header or server `GEMINI_API_KEY` environment variable), queries `gemini-2.5-flash` with a structured JSON schema.
+        - If no key is provided, falls back seamlessly to a local deterministic pharmaceutical auditing algorithm.
+        - If Gemini returns an error, gracefully falls back to the local auditor while reporting the error message.
+
+        **Requires `ADMIN` role.**
+      operationId: runAiAudit
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: x-gemini-key
+          in: header
+          required: false
+          description: Optional Google Gemini API key to override the server-side environment configuration.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiAuditRequest'
+            example:
+              medicineName: "Amoxicillin Trihydrate"
+              sku: "MED-AMOX-500"
+              formulation: "500mg Oral Capsule"
+              price: 18.50
+              expiryDate: "2027-12-31"
+              vendor: "PharmaCorp Global"
+              composition: "Amoxicillin 500mg"
+              description: "Broad-spectrum semi-synthetic penicillin antibiotic."
+      responses:
+        '200':
+          description: AI audit report generated successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiAuditResponse'
+              example:
+                success: true
+                isMock: false
+                systemInstruction: "You are an expert pharmaceutical auditor verifying medicine listings for safety, pricing, correct clinical naming, and cataloging compliance..."
+                prompt: "Please audit the following medicine listing: - Medicine Name: Amoxicillin Trihydrate..."
+                rawJson:
+                  isCompliant: true
+                  recommendation: "APPROVE"
+                  reason: "Medicine Amoxicillin Trihydrate meets basic catalog compliance standards. Formulation, SKU syntax, and pricing ($18.50) look legitimate."
+                  safetyConcerns: []
+                  extractedChemicals:
+                    - "Amoxicillin"
+                  flags: []
+                statusCode: 200
+        '400':
+          description: Bad Request – Missing required medicineName or formulation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Missing required fields: medicineName and formulation are required."
+        '401':
+          description: Unauthorized – Admin access required to perform AI audits.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Unauthorized - Please sign in to perform audits."
+        '500':
+          description: Internal Server Error – Error during audit processing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Internal Server Error during audit processing"
+
+  /api/dev/sql:
+    post:
+      tags:
+        - Developer Utilities
+      summary: Execute diagnostic relational SQL JOIN query
+      description: |
+        Developer diagnostic utility that executes a read-only parameterized relational SQL query with double JOINs across the `AuditLog`, `Admin` (`User`), and `MedicineListing` tables.
+        Validates the JOIN type against an allowed whitelist (`INNER`, `LEFT`, `RIGHT`, `FULL`) and limits output to 10 rows.
+
+        **Requires `ADMIN` role.**
+      operationId: executeDevSqlQuery
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DevSqlQueryRequest'
+            example:
+              joinType: "INNER"
+      responses:
+        '200':
+          description: SQL query executed successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DevSqlQueryResponse'
+              example:
+                success: true
+                query: 'SELECT al.id as "logId", al.action, al."createdAt" as "logDate", u.name as "adminName", u.email as "adminEmail", m."medicineName", m.sku, m.price FROM "AuditLog" al INNER JOIN "Admin" u ON al."adminId" = u.id INNER JOIN "MedicineListing" m ON al."listingId" = m.id ORDER BY al."createdAt" DESC LIMIT 10'
+                joinType: "INNER"
+                data:
+                  - logId: "cm01ab2c30000xyz987654399"
+                    action: "APPROVED"
+                    logDate: "2026-08-11T15:00:00.000Z"
+                    adminName: "Admin User"
+                    adminEmail: "admin@mediapprove.com"
+                    medicineName: "Amoxicillin Trihydrate"
+                    sku: "MED-AMOX-500"
+                    price: 18.50
+                statusCode: 200
+        '400':
+          description: Bad Request – Missing or unsupported SQL JOIN type.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Invalid JOIN type. Must be one of: INNER, LEFT, RIGHT, FULL"
+        '401':
+          description: Unauthorized – Admin authentication required to run dev queries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Unauthorized. Please sign in to run dev queries."
+        '500':
+          description: Internal Server Error – Database join query failure.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Failed to execute database join query."
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: token
+      description: |
+        Session authentication via an `HttpOnly` cookie named `token` containing a signed JSON Web Token (JWT).
+        Obtained by logging in via `POST /api/auth/login`.
+
+  parameters:
+    MedicineIdParam:
+      name: id
+      in: path
+      required: true
+      description: Unique identifier of the medicine listing (CUID format).
+      schema:
+        type: string
+        example: "cm01ab2c30000xyz987654310"
+
+    PageQuery:
+      name: page
+      in: query
+      required: false
+      description: Page number for pagination (minimum 1, default 1).
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+        example: 1
+
+    LimitQuery:
+      name: limit
+      in: query
+      required: false
+      description: Number of records to return per page (default 100).
+      schema:
+        type: integer
+        minimum: 1
+        default: 100
+        example: 20
+
+    StatusQuery:
+      name: status
+      in: query
+      required: false
+      description: Filter listings by approval status (case-insensitive).
+      schema:
+        $ref: '#/components/schemas/MedicineStatus'
+
+  responses:
+    BadRequestError:
+      description: Bad Request – Request body or parameters failed schema validation.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            message: "Invalid input"
+
+    UnauthorizedError:
+      description: Unauthorized – Missing, expired, or invalid session token.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            message: "Unauthorized"
+
+    ForbiddenAdminError:
+      description: Forbidden – Endpoint requires administrator privileges (`ADMIN` role).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            message: "Admin access required"
+
+    MedicineNotFoundError:
+      description: Not Found – Specified medicine listing could not be found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            message: "Medicine not found"
+
+    UserNotFoundError:
+      description: Not Found – User account could not be found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            message: "User not found"
+
+    InternalServerError:
+      description: Internal Server Error – An unhandled server or database error occurred.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            message: "Internal Server Error"
+
+  schemas:
+    # ---------------- Enums ----------------
+    Role:
+      type: string
+      enum:
+        - ADMIN
+        - USER
+      description: User authorization role. `ADMIN` has full approval and audit privileges; `USER` has read-only access.
+
+    MedicineStatus:
+      type: string
+      enum:
+        - PENDING
+        - APPROVED
+        - REJECTED
+      description: Verification lifecycle status of a medicine listing.
+
+    AuditAction:
+      type: string
+      enum:
+        - APPROVED
+        - REJECTED
+      description: Regulatory compliance action performed on a listing.
+
+    TimeFormat:
+      type: string
+      enum:
+        - 12h
+        - 24h
+      description: User display preference for clock time format.
+
+    JoinType:
+      type: string
+      enum:
+        - INNER
+        - LEFT
+        - RIGHT
+        - FULL
+      description: Whitelisted SQL JOIN operation type.
+
+    # ---------------- Domain Data Models ----------------
+    User:
+      type: object
+      description: Database user entity representing an administrator or compliance officer (mapped to the `Admin` database table).
+      required:
+        - id
+        - name
+        - email
+        - role
+        - timeFormat
+        - tokenVersion
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          description: Unique CUID identifier.
+          example: "cm01ab2c30000xyz987654321"
+        name:
+          type: string
+          description: Full name of the user.
+          example: "Jane Doe"
+        email:
+          type: string
+          format: email
+          description: Unique email address.
+          example: "jane.doe@example.com"
+        role:
+          $ref: '#/components/schemas/Role'
+        department:
+          type:
+            - string
+            - "null"
+          description: Optional organizational department.
+          example: "Regulatory Compliance"
+        phone:
+          type:
+            - string
+            - "null"
+          description: Optional contact phone number.
+          example: "+1-555-0199"
+        timeFormat:
+          $ref: '#/components/schemas/TimeFormat'
+        tokenVersion:
+          type: integer
+          description: Session invalidation version counter.
+          example: 0
+        createdAt:
+          type: string
+          format: date-time
+          description: Account registration timestamp.
+          example: "2026-08-01T10:00:00.000Z"
+        updatedAt:
+          type: string
+          format: date-time
+          description: Last profile update timestamp.
+          example: "2026-08-05T12:00:00.000Z"
+
+    MedicineListing:
+      type: object
+      description: Pharmaceutical medicine listing submitted for regulatory review and verification.
+      required:
+        - id
+        - medicineName
+        - sku
+        - formulation
+        - price
+        - expiryDate
+        - vendor
+        - status
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          description: Unique CUID identifier of the listing.
+          example: "cm01ab2c30000xyz987654310"
+        medicineName:
+          type: string
+          description: Commercial or generic name of the pharmaceutical product.
+          example: "Amoxicillin Trihydrate"
+        sku:
+          type: string
+          description: Unique Stock Keeping Unit identifier.
+          example: "MED-AMOX-500"
+        formulation:
+          type: string
+          description: Pharmaceutical dosage form and strength.
+          example: "500mg Oral Capsule"
+        price:
+          type: number
+          format: double
+          description: Listing unit price in USD.
+          example: 18.50
+        expiryDate:
+          type: string
+          format: date-time
+          description: Product shelf-life expiration date.
+          example: "2027-12-31T00:00:00.000Z"
+        vendor:
+          type: string
+          description: Manufacturing or distributing pharmaceutical vendor name.
+          example: "PharmaCorp Global"
+        status:
+          $ref: '#/components/schemas/MedicineStatus'
+        approvedBy:
+          type:
+            - string
+            - "null"
+          description: Name of the administrator who approved the listing.
+          example: "Admin User"
+        approvedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: Timestamp when the listing was approved.
+          example: "2026-08-11T15:00:00.000Z"
+        rejectedBy:
+          type:
+            - string
+            - "null"
+          description: Name of the administrator who rejected the listing.
+          example: null
+        rejectedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: Timestamp when the listing was rejected.
+          example: null
+        rejectionReason:
+          type:
+            - string
+            - "null"
+          description: Official explanation for rejection.
+          example: null
+        adminNotes:
+          type:
+            - string
+            - "null"
+          description: Internal administrative review notes.
+          example: null
+        createdAt:
+          type: string
+          format: date-time
+          description: Record creation timestamp.
+          example: "2026-08-01T10:00:00.000Z"
+        updatedAt:
+          type: string
+          format: date-time
+          description: Last modification timestamp.
+          example: "2026-08-11T15:00:00.000Z"
+
+    AuditLog:
+      type: object
+      description: Immutable regulatory audit log entry.
+      required:
+        - id
+        - adminId
+        - listingId
+        - action
+        - createdAt
+      properties:
+        id:
+          type: string
+          description: Unique CUID identifier of the audit record.
+          example: "cm01ab2c30000xyz987654399"
+        adminId:
+          type: string
+          description: Foreign key identifier of the acting administrator.
+          example: "cm01ab2c30000xyz987654321"
+        listingId:
+          type: string
+          description: Foreign key identifier of the targeted medicine listing.
+          example: "cm01ab2c30000xyz987654310"
+        action:
+          $ref: '#/components/schemas/AuditAction'
+        createdAt:
+          type: string
+          format: date-time
+          description: Timestamp when the action was performed.
+          example: "2026-08-11T15:00:00.000Z"
+
+    Notification:
+      type: object
+      description: In-app notification alert.
+      required:
+        - id
+        - title
+        - message
+        - isRead
+        - adminId
+        - createdAt
+      properties:
+        id:
+          type: string
+          description: Unique CUID identifier of the notification.
+          example: "cm01ab2c30000xyz987654350"
+        title:
+          type: string
+          description: Alert headline.
+          example: "Medicine Approved"
+        message:
+          type: string
+          description: Detailed notification text.
+          example: "Medicine listing Amoxicillin Trihydrate has been approved by Admin User."
+        isRead:
+          type: boolean
+          description: Read status of the notification.
+          example: false
+        adminId:
+          type: string
+          description: Foreign key identifier of the recipient user.
+          example: "cm01ab2c30000xyz987654321"
+        createdAt:
+          type: string
+          format: date-time
+          description: Alert timestamp.
+          example: "2026-08-11T15:00:00.000Z"
+
+    # ---------------- Generic Response Schemas ----------------
+    ErrorResponse:
+      type: object
+      description: Standard API error payload returned on failure status codes.
+      required:
+        - success
+        - message
+      properties:
+        success:
+          type: boolean
+          enum:
+            - false
+          example: false
+        message:
+          type: string
+          description: Human-readable error description.
+          example: "Invalid credentials"
+
+    StandardSuccessResponse:
+      type: object
+      description: Standard confirmation payload returned on basic success operations.
+      required:
+        - success
+        - message
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+          example: true
+        message:
+          type: string
+          description: Success confirmation message.
+          example: "Operation completed successfully."
+
+    # ---------------- Request & Response DTOs ----------------
+    SignupRequest:
+      type: object
+      description: Payload for registering a new user or administrator account.
+      required:
+        - fullName
+        - email
+        - phone
+        - password
+      properties:
+        fullName:
+          type: string
+          minLength: 1
+          description: User's full name.
+          example: "Jane Doe"
+        email:
+          type: string
+          format: email
+          description: Email address. Domains ending in `@mediapprove.com` receive `ADMIN` privileges automatically.
+          example: "jane.doe@example.com"
+        phone:
+          type: string
+          pattern: '^\+?[0-9\s\-()]{7,20}$'
+          description: Phone number in international or standard format.
+          example: "+1-555-0199"
+        password:
+          type: string
+          minLength: 8
+          description: Plaintext password (must be at least 8 characters).
+          example: "SecurePassword123!"
+
+    SignupResponse:
+      type: object
+      required:
+        - success
+        - message
+        - admin
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+          example: true
+        message:
+          type: string
+          example: "Account created successfully."
+        admin:
+          type: object
+          required:
+            - id
+            - name
+            - email
+            - role
+          properties:
+            id:
+              type: string
+              example: "cm01ab2c30000xyz987654321"
+            name:
+              type: string
+              example: "Jane Doe"
+            email:
+              type: string
+              example: "jane.doe@example.com"
+            role:
+              $ref: '#/components/schemas/Role'
+
+    LoginRequest:
+      type: object
+      description: Payload for authenticating user credentials.
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+          example: "admin@mediapprove.com"
+        password:
+          type: string
+          minLength: 6
+          example: "SecurePassword123!"
+
+    LoginResponse:
+      type: object
+      required:
+        - success
+        - message
+        - admin
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+          example: true
+        message:
+          type: string
+          example: "Login successful"
+        admin:
+          type: object
+          required:
+            - id
+            - name
+            - email
+            - role
+          properties:
+            id:
+              type: string
+              example: "cm01ab2c30000xyz987654321"
+            name:
+              type: string
+              example: "Admin User"
+            email:
+              type: string
+              example: "admin@mediapprove.com"
+            phone:
+              type:
+                - string
+                - "null"
+              example: "+1-555-0100"
+            role:
+              $ref: '#/components/schemas/Role'
+
+    ForgotPasswordRequest:
+      type: object
+      required:
+        - email
+      properties:
+        email:
+          type: string
+          format: email
+          example: "user@example.com"
+
+    ResetPasswordRequest:
+      type: object
+      description: Payload for completing a password reset using the emailed token.
+      required:
+        - token
+        - password
+        - confirmPassword
+      properties:
+        token:
+          type: string
+          description: Raw cryptographic reset token received via recovery link.
+          example: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        password:
+          type: string
+          minLength: 8
+          description: New password. Must contain at least 8 characters, 1 uppercase, 1 lowercase, 1 number, and 1 special character.
+          example: "NewStrongPassword123!"
+        confirmPassword:
+          type: string
+          minLength: 8
+          description: Confirmation matching the new password exactly.
+          example: "NewStrongPassword123!"
+
+    DashboardResponse:
+      type: object
+      required:
+        - success
+        - data
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+          example: true
+        data:
+          type: object
+          required:
+            - totalMedicines
+            - pendingMedicines
+            - approvedMedicines
+            - rejectedMedicines
+            - recentActivity
+          properties:
+            totalMedicines:
+              type: integer
+              example: 48
+            pendingMedicines:
+              type: integer
+              example: 12
+            approvedMedicines:
+              type: integer
+              example: 28
+            rejectedMedicines:
+              type: integer
+              example: 8
+            recentActivity:
+              type: array
+              items:
+                $ref: '#/components/schemas/DashboardActivityItem'
+
+    DashboardActivityItem:
+      type: object
+      required:
+        - id
+        - adminId
+        - listingId
+        - action
+        - createdAt
+        - admin
+        - listing
+      properties:
+        id:
+          type: string
+          example: "cm01ab2c30000xyz987654399"
+        adminId:
+          type: string
+          example: "cm01ab2c30000xyz987654321"
+        listingId:
+          type: string
+          example: "cm01ab2c30000xyz987654310"
+        action:
+          $ref: '#/components/schemas/AuditAction'
+        createdAt:
+          type: string
+          format: date-time
+          example: "2026-08-11T14:32:00.000Z"
+        admin:
+          type: object
+          required:
+            - id
+            - name
+            - email
+          properties:
+            id:
+              type: string
+              example: "cm01ab2c30000xyz987654321"
+            name:
+              type: string
+              example: "Admin User"
+            email:
+              type: string
+              example: "admin@mediapprove.com"
+        listing:
+          type: object
+          required:
+            - id
+            - medicineName
+            - status
+          properties:
+            id:
+              type: string
+              example: "cm01ab2c30000xyz987654310"
+            medicineName:
+              type: string
+              example: "Amoxicillin Trihydrate"
+            status:
+              $ref: '#/components/schemas/MedicineStatus'
+
+    PaginatedMedicineListingsResponse:
+      type: object
+      required:
+        - success
+        - page
+        - total
+        - totalPages
+        - data
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+          example: true
+        page:
+          type: integer
+          example: 1
+        total:
+          type: integer
+          example: 24
+        totalPages:
+          type: integer
+          example: 1
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/MedicineListing'
+
+    MedicineDetailResponse:
+      type: object
+      required:
+        - success
+        - data
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+          example: true
+        data:
+          $ref: '#/components/schemas/MedicineListing'
+
+    ApproveMedicineResponse:
+      type: object
+      required:
+        - success
+        - message
+        - data
+        - auditLog
+        - admin
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+          example: true
+        message:
+          type: string
+          example: "Medicine approved successfully"
+        data:
+          $ref: '#/components/schemas/MedicineListing'
+        auditLog:
+          $ref: '#/components/schemas/AuditLog'
+        admin:
+          type: object
+          required:
+            - id
+            - name
+            - email
+          properties:
+            id:
+              type: string
+              example: "cm01ab2c30000xyz987654321"
+            name:
+              type: string
+              example: "Admin User"
+            email:
+              type: string
+              example: "admin@mediapprove.com"
+
+    RejectMedicineRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          description: Official regulatory reason explaining the listing rejection.
+          example: "Invalid packaging and missing GMP certification."
+        notes:
+          type: string
+          description: Internal administrative notes.
+          example: "Notify vendor to supply updated laboratory test certificate."
+
+    RejectMedicineResponse:
+      type: object
+      required:
+        - success
+        - message
+        - data
+        - auditLog
+        - rejection
+        - admin
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+          example: true
+        message:
+          type: string
+          example: "Medicine rejected successfully"
+        data:
+          $ref: '#/components/schemas/MedicineListing'
+        auditLog:
+          $ref: '#/components/schemas/AuditLog'
+        rejection:
+          type: object
+          properties:
+            reason:
+              type:
+                - string
+                - "null"
+              example: "Invalid packaging and missing GMP certification."
+            notes:
+              type:
+                - string
+                - "null"
+              example: "Notify vendor to supply updated laboratory test certificate."
+        admin:
+          type: object
+          required:
+            - id
+            - name
+            - email
+          properties:
+            id:
+              type: string
+              example: "cm01ab2c30000xyz987654321"
+            name:
+              type: string
+              example: "Admin User"
+            email:
+              type: string
+              example: "admin@mediapprove.com"
+
+    AuditLogDetail:
+      type: object
+      required:
+        - id
+        - adminId
+        - listingId
+        - action
+        - createdAt
+        - admin
+        - listing
+      properties:
+        id:
+          type: string
+          example: "cm01ab2c30000xyz987654399"
+        adminId:
+          type: string
+          example: "cm01ab2c30000xyz987654321"
+        listingId:
+          type: string
+          example: "cm01ab2c30000xyz987654310"
+        action:
+          $ref: '#/components/schemas/AuditAction'
+        createdAt:
+          type: string
+          format: date-time
+          example: "2026-08-11T15:00:00.000Z"
+        admin:
+          type: object
+          required:
+            - id
+            - name
+            - email
+            - role
+          properties:
+            id:
+              type: string
+              example: "cm01ab2c30000xyz987654321"
+            name:
+              type: string
+              example: "Admin User"
+            email:
+              type: string
+              example: "admin@mediapprove.com"
+            role:
+              $ref: '#/components/schemas/Role'
+        listing:
+          type: object
+          required:
+            - id
+            - medicineName
+            - sku
+            - status
+          properties:
+            id:
+              type: string
+              example: "cm01ab2c30000xyz987654310"
+            medicineName:
+              type: string
+              example: "Amoxicillin Trihydrate"
+            sku:
+              type: string
+              example: "MED-AMOX-500"
+            status:
+              $ref: '#/components/schemas/MedicineStatus'
+
+    AuditLogsResponse:
+      type: object
+      required:
+        - success
+        - data
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+          example: true
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditLogDetail'
+
+    NotificationItem:
+      type: object
+      required:
+        - id
+        - title
+        - message
+        - isRead
+        - adminId
+        - createdAt
+        - admin
+      properties:
+        id:
+          type: string
+          example: "cm01ab2c30000xyz987654350"
+        title:
+          type: string
+          example: "Medicine Approved"
+        message:
+          type: string
+          example: "Medicine listing Amoxicillin Trihydrate has been approved by Admin User."
+        isRead:
+          type: boolean
+          example: false
+        adminId:
+          type: string
+          example: "cm01ab2c30000xyz987654321"
+        createdAt:
+          type: string
+          format: date-time
+          example: "2026-08-11T15:00:00.000Z"
+        admin:
+          type: object
+          required:
+            - id
+            - name
+            - email
+          properties:
+            id:
+              type: string
+              example: "cm01ab2c30000xyz987654321"
+            name:
+              type: string
+              example: "Admin User"
+            email:
+              type: string
+              example: "admin@mediapprove.com"
+
+    NotificationsResponse:
+      type: object
+      required:
+        - success
+        - total
+        - data
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+          example: true
+        total:
+          type: integer
+          example: 1
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationItem'
+
+    UserProfileResponse:
+      type: object
+      required:
+        - success
+        - user
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+          example: true
+        user:
+          type: object
+          required:
+            - name
+            - email
+            - phone
+            - role
+            - timeFormat
+          properties:
+            name:
+              type: string
+              example: "Admin User"
+            email:
+              type: string
+              example: "admin@mediapprove.com"
+            phone:
+              type: string
+              description: Contact phone number or `"Not Added"` if null in database.
+              example: "+1-555-0100"
+            role:
+              $ref: '#/components/schemas/Role'
+            timeFormat:
+              $ref: '#/components/schemas/TimeFormat'
+
+    UpdateProfileRequest:
+      type: object
+      description: Payload for updating personal profile information and display preferences.
+      properties:
+        name:
+          type: string
+          minLength: 3
+          description: Full name (at least 3 characters).
+          example: "Admin User Senior"
+        email:
+          type: string
+          format: email
+          description: New email address.
+          example: "admin.senior@mediapprove.com"
+        phone:
+          type: string
+          description: Phone number matching regex `^\+?[0-9\s\-()]{7,20}$` or empty string `""` to clear.
+          example: "+1-555-0188"
+        timeFormat:
+          $ref: '#/components/schemas/TimeFormat'
+
+    UpdateProfileResponse:
+      type: object
+      required:
+        - success
+        - message
+        - user
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+          example: true
+        message:
+          type: string
+          example: "Profile updated successfully."
+        user:
+          type: object
+          required:
+            - name
+            - email
+            - phone
+            - role
+            - timeFormat
+          properties:
+            name:
+              type: string
+              example: "Admin User Senior"
+            email:
+              type: string
+              example: "admin.senior@mediapprove.com"
+            phone:
+              type: string
+              example: "+1-555-0188"
+            role:
+              $ref: '#/components/schemas/Role'
+            timeFormat:
+              $ref: '#/components/schemas/TimeFormat'
+
+    DeleteAccountRequest:
+      type: object
+      required:
+        - password
+      properties:
+        password:
+          type: string
+          description: Current user account password for identity verification.
+          example: "SecurePassword123!"
+
+    AiAuditRequest:
+      type: object
+      description: Payload for running an automated pharmaceutical compliance audit.
+      required:
+        - medicineName
+        - formulation
+      properties:
+        medicineName:
+          type: string
+          description: Brand or generic name of medicine.
+          example: "Amoxicillin Trihydrate"
+        formulation:
+          type: string
+          description: Clinical administration form and strength.
+          example: "500mg Oral Capsule"
+        sku:
+          type: string
+          description: SKU catalog code.
+          example: "MED-AMOX-500"
+        price:
+          type: number
+          format: double
+          description: Unit price in USD.
+          example: 18.50
+        expiryDate:
+          type: string
+          description: Expiry date string (e.g. YYYY-MM-DD or MM/YYYY).
+          example: "2027-12-31"
+        vendor:
+          type: string
+          description: Vendor or manufacturer name.
+          example: "PharmaCorp Global"
+        description:
+          type: string
+          description: Clinical or catalog description.
+          example: "Broad-spectrum bacteriolytic antibiotic."
+        composition:
+          type: string
+          description: Chemical composition or active compounds.
+          example: "Amoxicillin 500mg"
+
+    GeminiAuditOutput:
+      type: object
+      description: Structured compliance evaluation output generated by Google Gemini model or local deterministic fallback.
+      required:
+        - isCompliant
+        - recommendation
+        - reason
+        - safetyConcerns
+        - extractedChemicals
+        - flags
+      properties:
+        isCompliant:
+          type: boolean
+          description: Whether the listing satisfies all baseline compliance checks.
+          example: true
+        recommendation:
+          type: string
+          enum:
+            - APPROVE
+            - REJECT
+          description: Automated recommendation.
+          example: "APPROVE"
+        reason:
+          type: string
+          description: Detailed compliance justification.
+          example: "Medicine Amoxicillin Trihydrate meets basic catalog compliance standards. Formulation, SKU syntax, and pricing ($18.50) look legitimate."
+        safetyConcerns:
+          type: array
+          items:
+            type: string
+          description: Identified contraindications, pricing alerts, or safety warnings.
+          example: []
+        extractedChemicals:
+          type: array
+          items:
+            type: string
+          description: Extracted active pharmaceutical ingredients (APIs).
+          example:
+            - "Amoxicillin"
+        flags:
+          type: array
+          items:
+            type: string
+          description: Compliance risk flags (e.g., EXPIRED_PRODUCT, HIGH_PRICE_ALERT, SUSPICIOUS_SKU_FORMAT).
+          example: []
+
+    AiAuditResponse:
+      type: object
+      required:
+        - success
+        - isMock
+        - systemInstruction
+        - prompt
+        - rawJson
+        - statusCode
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+          example: true
+        isMock:
+          type: boolean
+          description: Indicates whether the evaluation was produced by the fallback local auditor rather than the live Gemini API.
+          example: false
+        message:
+          type: string
+          description: Informational status message (e.g., when offline fallback is triggered).
+          example: "Offline Sandbox Audit: No GEMINI_API_KEY configured. Running local deterministic validation logic."
+        error:
+          type: string
+          description: Error details if Gemini API communication failed before fallback.
+          example: "Gemini API responded with status 429: Resource has been exhausted"
+        systemInstruction:
+          type: string
+          description: System prompt configured for the pharmaceutical auditor.
+          example: "You are an expert pharmaceutical auditor verifying medicine listings for safety..."
+        prompt:
+          type: string
+          description: Full user prompt constructed from listing input attributes.
+          example: "Please audit the following medicine listing: - Medicine Name: Amoxicillin Trihydrate..."
+        rawJson:
+          $ref: '#/components/schemas/GeminiAuditOutput'
+        statusCode:
+          type: integer
+          example: 200
+
+    DevSqlQueryRequest:
+      type: object
+      required:
+        - joinType
+      properties:
+        joinType:
+          $ref: '#/components/schemas/JoinType'
+
+    DevSqlRowResult:
+      type: object
+      properties:
+        logId:
+          type: string
+          example: "cm01ab2c30000xyz987654399"
+        action:
+          $ref: '#/components/schemas/AuditAction'
+        logDate:
+          type: string
+          format: date-time
+          example: "2026-08-11T15:00:00.000Z"
+        adminName:
+          type:
+            - string
+            - "null"
+          example: "Admin User"
+        adminEmail:
+          type:
+            - string
+            - "null"
+          example: "admin@mediapprove.com"
+        medicineName:
+          type:
+            - string
+            - "null"
+          example: "Amoxicillin Trihydrate"
+        sku:
+          type:
+            - string
+            - "null"
+          example: "MED-AMOX-500"
+        price:
+          type:
+            - number
+            - "null"
+          format: double
+          example: 18.50
+
+    DevSqlQueryResponse:
+      type: object
+      required:
+        - success
+        - query
+        - joinType
+        - data
+        - statusCode
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+          example: true
+        query:
+          type: string
+          description: The SQL statement executed against the database.
+          example: 'SELECT al.id as "logId", al.action, al."createdAt" as "logDate", u.name as "adminName", u.email as "adminEmail", m."medicineName", m.sku, m.price FROM "AuditLog" al INNER JOIN "Admin" u ON al."adminId" = u.id INNER JOIN "MedicineListing" m ON al."listingId" = m.id ORDER BY al."createdAt" DESC LIMIT 10'
+        joinType:
+          $ref: '#/components/schemas/JoinType'
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/DevSqlRowResult'
+        statusCode:
+          type: integer
+          example: 200
+

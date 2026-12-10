@@ -4,9 +4,9 @@ import { hashPassword } from "@/lib/hash";
 import { z } from "zod";
 
 const signupSchema = z.object({
-  fullName: z.string().min(1, "Full name is required"),
-  email: z.string().email("Invalid email address"),
-  phone: z.string().regex(/^\+?[0-9\s\-()]{7,20}$/, "Invalid phone number format"),
+  fullName: z.string().trim().min(1, "Full name is required"),
+  email: z.string().trim().email("Invalid email address"),
+  phone: z.string().trim().regex(/^\+?[0-9\s\-()]{7,20}$/, "Invalid phone number format"),
   password: z.string().min(8, "Password must be at least 8 characters"),
 });
 
@@ -23,10 +23,16 @@ export async function POST(req: Request) {
     }
 
     const { fullName, email, phone, password } = parsed.data;
+    const normalizedEmail = email.trim().toLowerCase();
 
-    // Check if email already exists
-    const existingAdmin = await prisma.user.findUnique({
-      where: { email },
+    // Check if email already exists (case-insensitive)
+    const existingAdmin = await prisma.user.findFirst({
+      where: {
+        email: {
+          equals: normalizedEmail,
+          mode: "insensitive",
+        },
+      },
     });
 
     if (existingAdmin) {
@@ -40,14 +46,14 @@ export async function POST(req: Request) {
     const hashedPassword = await hashPassword(password);
 
     // Determine role based on email domain automatically
-    const role = email.toLowerCase().endsWith("@mediapprove.com") ? "ADMIN" : "USER";
+    const role = normalizedEmail.endsWith("@mediapprove.com") ? "ADMIN" : "USER";
 
     // Create user in the database
     const admin = await prisma.user.create({
       data: {
-        name: fullName,
-        email,
-        phone,
+        name: fullName.trim(),
+        email: normalizedEmail,
+        phone: phone.trim(),
         password: hashedPassword,
         role,
       },

@@ -75,9 +75,11 @@ export default function LoginPage() {
         setLoginStatus("success");
         setStatusMessage("Access Granted! Loading portal...");
         
-        // Save admin details and token to localStorage
+        // Save admin details and optional token to localStorage
         localStorage.setItem("admin", JSON.stringify(data.admin));
-        localStorage.setItem("token", data.token);
+        if (data.token) {
+          localStorage.setItem("token", data.token);
+        }
 
         setTimeout(() => {
           router.push("/dashboard");
