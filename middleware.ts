@@ -90,7 +90,10 @@ export async function middleware(req: NextRequest) {
   try {
     const decoded = await verifyJwtEdge(token, secret);
 
-    if (!decoded?.id) {
+    if (
+      !decoded?.id ||
+      (decoded.role !== "ADMIN" && decoded.role !== "USER")
+    ) {
       return NextResponse.json(
         {
           success: false,
@@ -104,11 +107,20 @@ export async function middleware(req: NextRequest) {
     // - GET /api/medicines (the admin review list query)
     // - /api/medicines/[id]/approve
     // - /api/medicines/[id]/reject
+    // - /api/audit-logs
+    // - /api/ai/audit
+    // - /api/dev/sql
     const path = req.nextUrl.pathname;
     const isAdminOnlyRoute =
       (path === "/api/medicines" && req.method === "GET") ||
       path.endsWith("/approve") ||
-      path.endsWith("/reject");
+      path.endsWith("/reject") ||
+      path === "/api/audit-logs" ||
+      path.startsWith("/api/audit-logs/") ||
+      path === "/api/ai/audit" ||
+      path.startsWith("/api/ai/") ||
+      path === "/api/dev/sql" ||
+      path.startsWith("/api/dev/");
 
     if (isAdminOnlyRoute && decoded.role !== "ADMIN") {
       return NextResponse.json(
@@ -137,5 +149,10 @@ export const config = {
     "/api/medicines/:path*",
     "/api/dashboard/:path*",
     "/api/notifications/:path*",
+    "/api/audit-logs/:path*",
+    "/api/ai/:path*",
+    "/api/dev/:path*",
+    "/api/profile/:path*",
+    "/api/auth/logout-all",
   ],
 };

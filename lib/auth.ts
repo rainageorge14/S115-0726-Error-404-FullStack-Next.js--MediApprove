@@ -1,9 +1,15 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { User } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { verifyToken, AuthTokenPayload } from "./jwt";
 
+export type AuthCheckResult =
+  | { ok: true; user: User }
+  | { ok: false; response: NextResponse };
+
 /**
- * Retrieves the authenticated user from the request, verifying the JWT token.
+ * Retrieves the authenticated user from the request, verifying the JWT token
+ * signature, expiry, tokenVersion, and loading the current database user record.
  * Compatible with both NextRequest and standard Request.
  */
 export async function getAuthUser(req: Request | NextRequest) {
@@ -18,7 +24,7 @@ export async function getAuthUser(req: Request | NextRequest) {
   if (!token) {
     const cookieHeader = req.headers.get("cookie") || "";
     const match = cookieHeader.match(/(?:^|;)\s*token\s*=\s*([^;]+)/);
-    token = match ? match[1] : undefined;
+    token = match ? decodeURIComponent(match[1]) : undefined;
   }
 
   if (!token) {
@@ -37,7 +43,8 @@ export async function getAuthUser(req: Request | NextRequest) {
     return null;
   }
 
-  // Fetch user from database using Prisma Client (model name is User, mapped to Admin table)
+  // Always load the current user record from PostgreSQL so role and tokenVersion
+  // reflect live database state rather than trusting stale JWT claims alone.
   const user = await prisma.user.findUnique({
     where: { id: decoded.id },
   });
@@ -55,7 +62,7 @@ export async function getAuthUser(req: Request | NextRequest) {
 }
 
 /**
- * Retrieves the authenticated user and ensures they have the ADMIN role.
+ * Retrieves the authenticated user and ensures their current database role is ADMIN.
  * Compatible with both NextRequest and standard Request.
  */
 export async function getAuthenticatedAdmin(req: Request | NextRequest) {
@@ -64,4 +71,47 @@ export async function getAuthenticatedAdmin(req: Request | NextRequest) {
     return null;
   }
   return user;
+}
+
+/**
+ * Enforces authentication and returns HTTP 401 when unauthenticated.
+ */
+export async function requireAuth(
+  req: Request | NextRequest
+): Promise<AuthCheckResult> {
+  const user = await getAuthUser(req);
+  if (!user) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401 }
+      ),
+    };
+  }
+  return { ok: true, user };
+}
+
+/**
+ * Enforces database-backed ADMIN role authorization:
+ * - HTTP 401 when unauthenticated, tampered, expired, or revoked
+ * - HTTP 403 when authenticated without ADMIN role in the database
+ */
+export async function requireAdmin(
+  req: Request | NextRequest
+): Promise<AuthCheckResult> {
+  const auth = await requireAuth(req);
+  if (!auth.ok) {
+    return auth;
+  }
+  if (auth.user.role !== "ADMIN") {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { success: false, message: "Admin access required" },
+        { status: 403 }
+      ),
+    };
+  }
+  return auth;
 }
