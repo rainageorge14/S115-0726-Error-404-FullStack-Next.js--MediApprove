@@ -1,19 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { getAuthenticatedAdmin } from "@/lib/auth";
+import { requireAdmin } from "@/lib/auth";
 
 export async function GET(req: NextRequest) {
   try {
-    const admin = await getAuthenticatedAdmin(req);
+    const auth = await requireAdmin(req);
 
-    if (!admin) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Admin access required",
-        },
-        { status: 403 }
-      );
+    if (!auth.ok) {
+      return auth.response;
     }
 
     const logs = await prisma.auditLog.findMany({

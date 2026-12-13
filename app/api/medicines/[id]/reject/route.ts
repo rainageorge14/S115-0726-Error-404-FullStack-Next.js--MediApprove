@@ -1,24 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { AuditAction, MedicineStatus } from "@prisma/client";
-import { getAuthenticatedAdmin } from "@/lib/auth";
+import { requireAdmin } from "@/lib/auth";
 
 export async function PATCH(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const admin = await getAuthenticatedAdmin(req);
+    const auth = await requireAdmin(req);
 
-    if (!admin) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Admin access required",
-        },
-        { status: 403 }
-      );
+    if (!auth.ok) {
+      return auth.response;
     }
+
+    const admin = auth.user;
 
     const { id } = await params;
 

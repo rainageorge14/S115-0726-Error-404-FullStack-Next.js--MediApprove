@@ -1,19 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { getAuthenticatedAdmin } from "@/lib/auth";
+import { requireAdmin } from "@/lib/auth";
 
 export async function POST(req: NextRequest) {
   try {
-    // 1. Authenticate check (Require general logged-in user or admin)
-    const user = await getAuthenticatedAdmin(req);
-    if (!user) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Unauthorized. Please sign in to run dev queries.",
-        },
-        { status: 401 } // 401 Unauthorized
-      );
+    // 1. Authentication & database-backed ADMIN role check (401 unauthenticated, 403 forbidden)
+    const auth = await requireAdmin(req);
+    if (!auth.ok) {
+      return auth.response;
     }
 
     // 2. Parse body

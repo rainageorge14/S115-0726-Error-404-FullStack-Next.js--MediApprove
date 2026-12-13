@@ -69,6 +69,20 @@ export async function PUT(req: NextRequest) {
     }
 
     const body = await req.json();
+
+    // Prevent users from assigning or escalating their role via profile updates
+    if (
+      typeof body === "object" &&
+      body !== null &&
+      ("role" in body && body.role !== undefined ||
+        "tokenVersion" in body && body.tokenVersion !== undefined)
+    ) {
+      return NextResponse.json(
+        { success: false, message: "Role or privilege modification is not permitted." },
+        { status: 403 }
+      );
+    }
+
     const parsed = profileUpdateSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -79,13 +93,14 @@ export async function PUT(req: NextRequest) {
     }
 
     const { name, email, phone, timeFormat } = parsed.data;
+    const normalizedEmail = email?.trim().toLowerCase();
 
     // Check if email is already in use by another user
-    if (email) {
+    if (normalizedEmail) {
       const existingEmail = await prisma.user.findFirst({
         where: {
           email: {
-            equals: email,
+            equals: normalizedEmail,
             mode: "insensitive",
           },
           NOT: {
@@ -102,11 +117,11 @@ export async function PUT(req: NextRequest) {
       }
     }
 
-    // Build update payload
+    // Build update payload (explicitly excludes role and tokenVersion)
     const updateData: Record<string, string | null> = {};
-    if (name !== undefined) updateData.name = name;
-    if (email !== undefined) updateData.email = email;
-    if (phone !== undefined) updateData.phone = phone === "" ? null : phone;
+    if (name !== undefined) updateData.name = name.trim();
+    if (normalizedEmail !== undefined) updateData.email = normalizedEmail;
+    if (phone !== undefined) updateData.phone = phone === "" ? null : phone.trim();
     if (timeFormat !== undefined) updateData.timeFormat = timeFormat;
 
     // Update in database

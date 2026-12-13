@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAuthenticatedAdmin } from "@/lib/auth";
+import { requireAdmin } from "@/lib/auth";
 
 // Schema definition matching what we request from Gemini
 interface GeminiAuditOutput {
@@ -13,19 +13,10 @@ interface GeminiAuditOutput {
 
 export async function POST(req: NextRequest) {
   try {
-    // 1. Authentication check (using getAuthenticatedAdmin helper)
-    // We allow standard users or admins to run audit for educational review, 
-    // but we can double check general session presence.
-    // If not authenticated, return 401 Unauthorized
-    const admin = await getAuthenticatedAdmin(req);
-    if (!admin) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Unauthorized - Please sign in to perform audits.",
-        },
-        { status: 401 }
-      );
+    // 1. Authentication & database-backed ADMIN role check (401 unauthenticated, 403 forbidden)
+    const auth = await requireAdmin(req);
+    if (!auth.ok) {
+      return auth.response;
     }
 
     // 2. Read Request Body

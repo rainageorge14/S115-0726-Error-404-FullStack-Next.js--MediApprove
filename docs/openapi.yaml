@@ -20,7 +20,7 @@ info:
     ### Authentication Architecture
     Authentication is stateless and cookie-based. Successful authentication via `POST /api/auth/login` sets an `HttpOnly`, `SameSite=Lax` cookie named `token` containing a signed JSON Web Token (JWT).
     Protected endpoints require this cookie. Role-Based Access Control (RBAC) enforces privileges for two roles:
-    - **`ADMIN`:** Full administrative privileges, including medicine approval/rejection, audit log browsing, system-wide medicine review listing, AI auditing, and SQL diagnostic tools. Accounts registered with email addresses ending in `@mediapprove.com` automatically receive this role.
+    - **`ADMIN`:** Full administrative privileges, including medicine approval/rejection, audit log browsing, system-wide medicine review listing, AI auditing, and SQL diagnostic tools. Roles are stored per user in PostgreSQL (`User.role`).
     - **`USER`:** Compliance officer and staff role with read access to pending medicine queues, personal profile settings, notifications, and dashboard statistics.
 servers:
   - url: http://localhost:3000
@@ -50,7 +50,7 @@ paths:
         - Authentication & Session
       summary: Register a new account
       description: |
-        Registers a new user or administrator account. If the supplied email address ends with `@mediapprove.com`, the user is automatically granted the `ADMIN` role; otherwise, the user receives the `USER` role.
+        Registers a new non-privileged `USER` account regardless of email domain. Self-assigning `role` in the request payload is rejected with `403 Forbidden`.
         The password is encrypted using bcrypt (10 salt rounds) prior to database insertion.
       operationId: signupUser
       security: []
@@ -82,6 +82,15 @@ paths:
                   role: "USER"
         '400':
           $ref: '#/components/responses/BadRequestError'
+        '403':
+          description: Forbidden – Self-assigning user roles during registration is not permitted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Self-assigning user roles during registration is not permitted."
         '409':
           description: Conflict – An account with the specified email address already exists.
           content:
@@ -90,7 +99,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
               example:
                 success: false
-                message: "An administrator with this email address already exists."
+                message: "An account with this email address already exists."
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -709,6 +718,8 @@ paths:
                       medicineName: "Amoxicillin Trihydrate"
                       sku: "MED-AMOX-500"
                       status: "APPROVED"
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
         '403':
           $ref: '#/components/responses/ForbiddenAdminError'
         '500':
@@ -829,6 +840,15 @@ paths:
           $ref: '#/components/responses/BadRequestError'
         '401':
           $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          description: Forbidden – Role or privilege modification is not permitted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                message: "Role or privilege modification is not permitted."
         '409':
           description: Conflict – Email address is already registered by another account.
           content:
@@ -966,14 +986,9 @@ paths:
                 success: false
                 message: "Missing required fields: medicineName and formulation are required."
         '401':
-          description: Unauthorized – Admin access required to perform AI audits.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-              example:
-                success: false
-                message: "Unauthorized - Please sign in to perform audits."
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenAdminError'
         '500':
           description: Internal Server Error – Error during audit processing.
           content:
@@ -1036,14 +1051,9 @@ paths:
                 success: false
                 message: "Invalid JOIN type. Must be one of: INNER, LEFT, RIGHT, FULL"
         '401':
-          description: Unauthorized – Admin authentication required to run dev queries.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-              example:
-                success: false
-                message: "Unauthorized. Please sign in to run dev queries."
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenAdminError'
         '500':
           description: Internal Server Error – Database join query failure.
           content:
@@ -1479,7 +1489,7 @@ components:
         email:
           type: string
           format: email
-          description: Email address. Domains ending in `@mediapprove.com` receive `ADMIN` privileges automatically.
+          description: Email address. Public registration always assigns the `USER` role regardless of email domain.
           example: "jane.doe@example.com"
         phone:
           type: string

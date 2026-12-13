@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { Role } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { hashPassword } from "@/lib/hash";
 import { z } from "zod";
@@ -13,6 +14,23 @@ const signupSchema = z.object({
 export async function POST(req: Request) {
   try {
     const body = await req.json();
+
+    // Prevent clients from assigning themselves roles during public registration
+    if (
+      typeof body === "object" &&
+      body !== null &&
+      "role" in body &&
+      body.role !== undefined
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Self-assigning user roles during registration is not permitted.",
+        },
+        { status: 403 }
+      );
+    }
+
     const parsed = signupSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -26,7 +44,7 @@ export async function POST(req: Request) {
     const normalizedEmail = email.trim().toLowerCase();
 
     // Check if email already exists (case-insensitive)
-    const existingAdmin = await prisma.user.findFirst({
+    const existingUser = await prisma.user.findFirst({
       where: {
         email: {
           equals: normalizedEmail,
@@ -35,9 +53,9 @@ export async function POST(req: Request) {
       },
     });
 
-    if (existingAdmin) {
+    if (existingUser) {
       return NextResponse.json(
-        { success: false, message: "An administrator with this email address already exists." },
+        { success: false, message: "An account with this email address already exists." },
         { status: 409 }
       );
     }
@@ -45,17 +63,14 @@ export async function POST(req: Request) {
     // Hash password
     const hashedPassword = await hashPassword(password);
 
-    // Determine role based on email domain automatically
-    const role = normalizedEmail.endsWith("@mediapprove.com") ? "ADMIN" : "USER";
-
-    // Create user in the database
-    const admin = await prisma.user.create({
+    // Public registration always creates a non-privileged USER regardless of email domain
+    const user = await prisma.user.create({
       data: {
         name: fullName.trim(),
         email: normalizedEmail,
         phone: phone.trim(),
         password: hashedPassword,
-        role,
+        role: Role.USER,
       },
     });
 
@@ -63,10 +78,10 @@ export async function POST(req: Request) {
       success: true,
       message: "Account created successfully.",
       admin: {
-        id: admin.id,
-        name: admin.name,
-        email: admin.email,
-        role: admin.role,
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
       },
     });
   } catch (error) {
